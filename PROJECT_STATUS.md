@@ -82,7 +82,8 @@ Root of `RekanCreates/ShotRecipe` (default branch: `main`, public repository):
   - `sdkmanager` deprecation notice on runner.
   - `Gradle 8.10.2 is out of date`.
   - `Node.js 20 is deprecated` warning for `actions/upload-artifact@v4` (forced onto Node.js 24).
-- **Local VM build check (this setup pass):** Attempted `gradle :app:assembleDebug --no-daemon --stacktrace` in an isolated scratch copy outside the repo (VM has Java 21.0.13, Gradle 8.8, Android SDK 35 — different from CI's Java 17 and Gradle 8.10.2). Failed after 2m 22s due to Maven Central returning `HTTP 429 Too Many Requests` for `com.google.code.findbugs:jsr305:3.0.2` (not an app source error). CI verification is triggered by the draft PR's GitHub Actions run.
+  - **PR #1 CI check (Run #13, `51599838737`):** **SUCCESS** in 1m 10s (`pull_request` trigger; `shotrecipe-debug-apk` 35,398,777 bytes, 14-day retention).
+- **Local VM build check (from PR #1 setup pass):** Attempted `gradle :app:assembleDebug --no-daemon --stacktrace` in an isolated scratch copy outside the repo (VM has Java 21.0.13, Gradle 8.8, Android SDK 35 — different from CI's Java 17 and Gradle 8.10.2). Failed after 2m 22s due to Maven Central returning `HTTP 429 Too Many Requests` for `com.google.code.findbugs:jsr305:3.0.2` (not an app source error).
 
 ---
 
@@ -90,39 +91,35 @@ Root of `RekanCreates/ShotRecipe` (default branch: `main`, public repository):
 
 - **Android unit tests (`app/src/test/`):** None.
 - **Android instrumentation/UI tests (`app/src/androidTest/`):** None.
-- **Asset/data checks:** `validate_references.py` exists inside the archive and passes locally (`Validated 120 references and 120 unique images.`), but it is **not** wired into `.github/workflows/build.yml`.
+- **Asset/data checks:** `validate_references.py` exists inside the archive and passes locally (`Validated 120 references and 120 unique images.`), but it checks exact SHA-256 bytes only (misses cropped/re-encoded duplicates) and is **not** wired into `.github/workflows/build.yml`.
 - **Android Lint / release build checks:** Not configured in `.github/workflows/build.yml`.
 
 ---
 
 ## Verified Limitations & Discrepancies
 
-1. **ZIP-based source storage:** Storing code inside `ShotRecipe_v2_source.zip` prevents readable git diffs, inline PR review comments, and standard tooling checks.
-2. **No root `.gitignore`:** Local extractions (`build_src/`), Gradle caches, or generated APKs could be accidentally committed.
-3. **Storage bucket/path mismatch across archive files:**
-   - `CloudConfig.java`, `SUPABASE_SETUP.md`, and `supabase/schema.sql` specify bucket `reference-images` with `masters/ref_001.jpg`, `previews/ref_001.webp`, `thumbs/ref_001.webp`.
-   - `tools/upload_to_supabase.sh` targets bucket `reference-masters` with path `references/$id/$base` and uses a Termux shebang (`#!/data/data/com.termux/files/usr/bin/bash`).
-   - `reference_manifest.csv` lists `references/ref_001/master.jpg`, `references/ref_001/preview.webp`, `references/ref_001/thumb.webp`.
-4. **Cloud master loading is intentionally inactive:** `MainActivity.loadLocalImage` and `MainActivity.loadZoomReference` load bundled `res/drawable-nodpi` assets only, pending a populated production catalog.
-5. **Development/placeholder imagery:** Archive docs (`README.md`, `PHOTO_SOURCES.md`) state bundled assets are placeholders for prototype testing; all 120 manifest rows require license clearance, and 55/120 are under 3840 px long edge (all 120 are under the 1.5 MB master gate).
-6. **Favorites sync overwrite risk:** `MainActivity.syncFavoritesFromCloud` sets `fav_<image>` to `ids.contains(rr.image)`, overwriting local-only favorites added offline once signed in.
-7. **Auth token storage & lifecycle:** `SupabaseService` saves `sb_access_token` and `sb_refresh_token` in plain `SharedPreferences` (with `android:allowBackup="true"`) and never implements token refresh using `sb_refresh_token`.
-8. **Hardcoded catalog in UI code:** Recipes and devices are hardcoded in `MainActivity.java` rather than loaded from structured JSON/CSV/database records.
-9. **Single reference image per recipe:** Switching Ultra-wide / Main / Telephoto updates shooting settings text only; it does not display per-lens captures (explicitly labelled in the UI).
-10. **No release pipeline:** No release signing config, ProGuard/R8 rules, app icon resources (none seen under `res/mipmap*`), privacy policy, or terms in the archive.
-11. **Duplicate unused workflow:** `ShotRecipe_v2/.github/workflows/build-apk.yml` inside the archive is unused and drifts from root `.github/workflows/build.yml`.
-12. **Stale internal docs:** `README.md` inside the archive is still titled `v0.8.1`, while `app/build.gradle` is `v0.8.3`.
-13. **No branch protection on `main`:** Accidental direct pushes/merges are not currently blocked by GitHub branch protection rules.
+Full details with exact line numbers, severities, and recommended fixes are recorded in [AUDIT_REPORT_TASK-001.md](AUDIT_REPORT_TASK-001.md) (`AUD-001`–`AUD-039`):
+
+1. **ZIP-based source storage & no root `.gitignore`:** Prevents readable git diffs and risks accidental commits of extracted files (`AUD-038`).
+2. **Perceptual duplicates & off-category imagery (`AUD-002`, Critical):** `reference_manifest.csv` reuses 30 `source_seed` values across 81 rows (69 unique seeds). Perceptual hashing (`dHash <= 6`) finds 65 near-duplicate pairs (~75 visually unique clusters/120). Visual inspection confirmed `ref_116`/`ref_119` (`MAD=0.13/255`, same B&W portrait used for "Architecture B&W") and `ref_054`/`ref_082` (`MAD=0.70/255`, same blurry orange skyline used for "Brutalist Form" and "Pastel Wall").
+3. **Development/placeholder imagery (`AUD-025`):** 120/120 manifest rows carry `REPLACE_WITH_CLEARED_LICENSE` with empty creator/source/license metadata; 55/120 are `< 3840 px` long edge (min `1920×1440`); 120/120 are `< 1.5 MB` (`121 KB–590 KB`); 0/120 are portrait aspect ratio.
+4. **Inverted shutter safety logic (`AUD-001`):** `MainActivity.adaptShutter()` uses `Math.max` instead of `Math.min`, slowing down 65/120 recipes on Telephoto and 102/120 on Ultra-wide.
+5. **Shadowed explanation logic (`AUD-003`):** `MainActivity.whyText()` checks `iso <= 100` first, shadowing 76 fast-shutter recipes and 3 tripod long-exposure recipes (`2–3s` shots labelled `"controlled hand-held exposure"`).
+6. **Stale UI & device-profile bugs (`AUD-009`–`AUD-013`):** `updateRecipeSetup()` leaves `adaptNote` stale; `onCreate()` reads hardcoded `"lens_override_0"`; `home()` resets visual filters/search while keeping state active; `onResume()` does not refresh account card; `Generic Android` ignores `teleF=70`/`uwF=14`.
+7. **Storage bucket/path mismatch (`AUD-008`):** `CloudConfig.java`/`SUPABASE_SETUP.md`/`supabase/schema.sql` (`reference-images`, `masters/ref_001.jpg`), `tools/upload_to_supabase.sh` (`reference-masters`, `references/$id/$base`, Termux shebang, `application/octet-stream`), and `reference_manifest.csv` (`references/ref_001/master.jpg`) all disagree.
+8. **Cloud master loading is intentionally inactive:** `MainActivity.loadLocalImage` and `loadZoomReference` load bundled `res/drawable-nodpi` assets only.
+9. **Auth, sync & HTTP client gaps (`AUD-004`–`AUD-007`, `AUD-015`–`AUD-019`, `AUD-021`):** `syncFavoritesFromCloud` overwrites local favorites with unsynchronized thread flags; plaintext tokens with `allowBackup="true"`; unused `sb_refresh_token` / expiry checks; `getErrorStream()` NPE risk, unclosed streams, no `https://` enforcement or trailing-slash trim, missing `Prefer: resolution=merge-duplicates`, double-submit race and weak email check in `AccountActivity`.
+10. **Performance & Android 15 gaps (`AUD-028`–`AUD-035`):** Oversized Glide thumbnail override (`dp(320)×dp(220)` for `dp(128)×dp(92)` view), `getIdentifier()` in `getView()`, redundant `DiskCacheStrategy.RESOURCE`, full-list `notifyDataSetChanged()` on star toggle, missing `WindowInsets` for API 35 edge-to-edge, sub-48 dp touch targets, missing `contentDescription`.
+11. **Missing release & hygiene essentials (`AUD-023`, `AUD-024`, `AUD-036`–`AUD-039`):** No unit/UI tests, no app icon (`res/mipmap-*`), no release signing/R8 config, accent color mismatch (`#F6B868` vs `#40D2FF`), dead `PEXELS_PHOTO_IDS` array, stale nested `.github/workflows/build-apk.yml`, stale internal docs (`README.md` v0.8.1, `ROADMAP.md` v0.6 claims), and no branch protection on `main`.
 
 ---
 
 ## Needs Investigation / Not Yet Verified
 
-- **Live Supabase project state:** Whether `supabase/schema.sql` is applied, whether `reference-images` bucket exists or holds any objects, Auth confirmation configuration, and real RLS enforcement tests.
-- **Secret validity:** Confirming (without exposing values) that `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` refer to the intended active free-tier project and use a **publishable** key rather than a secret key.
-- **Runtime behavior on devices:** Startup speed, scrolling smoothness, zoom/pan memory behavior, offline/online transitions, and `AccountActivity` edge cases on real Android hardware (`vivo X300`, `vivo X300 Pro`, generic devices).
-- **Full line-by-line code audit:** Detailed review of `MainActivity.java` recipe generation rules (`makeRecipe`), `AccountActivity.java` validation/error handling, and confirming the exact deprecated API flagged by javac in Run #12 (suspected `onBackPressed()`).
-- **Visual & photography review:** Human quality and category-accuracy review of all 120 bundled images (only metadata, existence, dimensions, sizes, and SHA-256 uniqueness were checked).
-- **Historical CI failures:** Root causes of Run #7 and Run #10 were not inspected in this setup pass.
+- **Live Supabase project state:** Whether `supabase/schema.sql` is applied, whether `reference-images` bucket exists or holds any objects, Auth confirmation configuration, and real RLS enforcement tests (`TASK-010`).
+- **Secret validity:** Confirming (without exposing values) that `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` refer to the intended active free-tier project and use a **publishable** key rather than a secret key (`TASK-010`).
+- **Runtime behavior on devices:** Startup speed, scrolling smoothness, `SubsamplingScaleImageView` WebP tile decoding via `BitmapRegionDecoder` across API 26–35, Android 15 edge-to-edge overlaps, offline/online transitions, and APK installability (`TASK-007`, `TASK-009`).
+- **Remaining visual review:** Only 2 duplicate pairs (`ref_116`/`ref_119` and `ref_054`/`ref_082`) were visually inspected in full during `TASK-001`; the remaining 63 near-duplicate pairs and all 120 category matches require human/full visual review (`TASK-006`).
+- **Exact javac deprecation line:** Run #12 reported `"MainActivity.java uses or overrides a deprecated API."` without `-Xlint:deprecation` line detail (likely `onBackPressed()` at line 94 and/or `setScrollingCacheEnabled`/`setAnimationCacheEnabled` at lines 305–306).
+- **Historical CI failures:** Root causes of Run #7 and Run #10 were not inspected.
 - **Legacy archive disposition:** Confirm whether `ShotRecipe_v0.6_source.zip` should remain in the repo or be moved/archived outside the default branch.
-- **APK installation & signing check:** Whether the APK built in Run #12 installs and launches cleanly on target Android versions (26–35).
